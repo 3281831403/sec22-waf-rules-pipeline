@@ -18,7 +18,7 @@ meter; that keeps the accounting free of module level state and reproducible
 from run to run.
 """
 
-__all__ = ["Meter", "__version__"]
+__all__ = ["Meter", "Cache", "__version__"]
 
 __version__ = "1"
 
@@ -41,3 +41,6 @@ class Meter:
 
     def __repr__(self):  # pragma: no cover - debugging aid
         return "Meter(ops=%d)" % self.ops
+
+
+from .cache import Cache  # noqa: E402,F401  (convenience re-export)

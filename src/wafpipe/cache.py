@@ -1,21 +1,20 @@
 """Bounded store for assembled result lists.
 
-The store is keyed by an opaque string the caller builds.  When the store is
-full one resident is dropped so a burst of distinct conditions cannot grow it
-without bound; picking the victim at random keeps admission unbiased when the
-popularity of conditions shifts, which is the common shape of an 应用防火墙事件
-load.
+The store is keyed by an opaque condition key.  It never grows past
+``capacity`` residents: when a new key arrives and the quota is full the
+oldest resident (insertion order) is evicted.  ``capacity=0`` disables
+retention entirely, so every lookup misses and answers are recomputed.
 
-Values are handed back exactly as they were stored.
+The cache is a pure performance layer: eviction order and quota never change
+the answers, because :mod:`wafpipe.query` only ever stores canonical, fully
+filtered and ordered result lists and hands callers fresh copies.
 """
 
 from __future__ import annotations
 
-import random
-
 
 class Cache:
-    """A small key/value store with bounded resident count."""
+    """A small key/value store with a strict bounded resident count."""
 
     def __init__(self, capacity=8):
         self.capacity = int(capacity)
@@ -31,13 +30,22 @@ class Cache:
         return None
 
     def put(self, key, value):
-        if key not in self._data and len(self._data) > self.capacity:
-            victims = sorted(self._data, key=repr)
-            self._data.pop(random.choice(victims))
+        if self.capacity <= 0:
+            return
+        if key in self._data:
+            self._data[key] = value
+            return
+        while len(self._data) >= self.capacity:
+            oldest = next(iter(self._data))
+            del self._data[oldest]
         self._data[key] = value
 
     def stats(self):
-        return {"hits": self.hits, "misses": self.misses, "size": len(self._data)}
+        return {
+            "hits": self.hits,
+            "misses": self.misses,
+            "size": len(self._data),
+        }
 
     def keys(self):
         return sorted(self._data, key=repr)
