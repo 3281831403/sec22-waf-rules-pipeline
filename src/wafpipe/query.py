@@ -1,34 +1,38 @@
 """Condition validation and hit assembly.
 
-A condition is ``{"rule", "min_severity", "limit"}``.  Validation is kept
-shallow on purpose: the caller is the search entry point, the segments are
-already typed there, and a deep check would duplicate the work.  What validation
-does guarantee is that a condition reaching :func:`run` carries a 规则, a
-severity name and an integer limit.
+A condition is ``{"rule", "min_severity", "limit"}`` and nothing else.  It is
+validated strictly before any state is touched, so a malformed condition costs
+a rejection and leaves requests, hits and the store untouched.
 
-Assembly walks the payload list, keeps the records whose 规则 matches,
-orders the result newest first and trims to the limit before the severity floor
-is applied, so a floor never has to look at more entries than the caller asked
-for.
+Assembly reads the pre-ordered hit ids the index keeps per rule and severity
+floor and materialises only the entries it returns.  The store keeps the id
+lists, never the returned payload, and every call hands back a fresh list of
+fresh hit dicts, so a caller mutating its answer cannot change the next answer.
 """
 
 from __future__ import annotations
 
-from . import Meter
+import re
 
-LEVELS = ("notice", "warn", "block", "deny")
+from . import LEVELS, Meter
+
 LIMIT_MAX = 50
+
+_RULE = re.compile(r"[a-z]{2,8}-[0-9]{3,5}\Z")
+_SPEC_KEYS = frozenset(("rule", "min_severity", "limit"))
 
 
 def validate(spec):
     """Return ``(ok, reason)`` for a condition."""
     if not isinstance(spec, dict):
         return False, "bad_spec"
+    if set(spec) != _SPEC_KEYS:
+        return False, "bad_spec"
     key = spec.get("rule")
-    if not isinstance(key, str) or not key:
+    if not isinstance(key, str) or not _RULE.match(key):
         return False, "bad_rule"
     severity = spec.get("min_severity")
-    if not isinstance(severity, str):
+    if not isinstance(severity, str) or severity not in LEVELS:
         return False, "bad_severity"
     limit = spec.get("limit")
     if isinstance(limit, bool) or not isinstance(limit, int):
@@ -53,16 +57,18 @@ def run(index, cache, spec, meter=None):
     meter = meter if meter is not None else Meter()
     key = spec["rule"]
     limit = spec["limit"]
-    floor = spec["min_severity"]
-    cache_key = (key, limit)
-    hits = cache.get(cache_key)
-    if hits is None:
-        hits = []
-        for record in index["records"]:
-            meter.charge(1)
-            if record["rule"] == key:
-                hits.append(_hit(record))
-        cache.put(cache_key, hits)
-    hits.sort(key=lambda item: (-item["ts"], item["id"]))
-    del hits[limit:]
-    return [item for item in hits if item["severity"] >= floor]
+    floor = LEVELS.index(spec["min_severity"])
+    cache_key = (key, floor, limit)
+    ids = cache.get(cache_key)
+    if ids is None:
+        floors = index["hits"].get(key)
+        if floors is None:
+            ids = ()
+        else:
+            ids = tuple(floors[floor][:limit])
+        meter.charge(1 + len(ids))
+        cache.put(cache_key, ids)
+    else:
+        meter.charge(0)
+    records = index["records"]
+    return [_hit(records[record_id]) for record_id in ids]

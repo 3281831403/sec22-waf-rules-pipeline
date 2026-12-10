@@ -22,9 +22,19 @@ __all__ = ["Meter", "__version__"]
 
 __version__ = "1"
 
+#: Increasing order of severity names.
+LEVELS = ("notice", "warn", "block", "deny")
+
+#: Numeric rank for a severity name; unknown names rank below notice.
+RANK = {"notice": 0, "warn": 1, "block": 2, "deny": 3}
+
 
 class Meter:
-    """Accumulates abstract work units."""
+    """Accumulates abstract work units.
+
+    ``ops`` is a plain int so callers can read, snapshot or diff it directly,
+    and a meter costs one slot-no more than the scalar it counts.
+    """
 
     __slots__ = ("ops",)
 

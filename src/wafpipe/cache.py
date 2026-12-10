@@ -1,39 +1,45 @@
 """Bounded store for assembled result lists.
 
 The store is keyed by an opaque string the caller builds.  When the store is
-full one resident is dropped so a burst of distinct conditions cannot grow it
-without bound; picking the victim at random keeps admission unbiased when the
-popularity of conditions shifts, which is the common shape of an 应用防火墙事件
-load.
+full the least recently used resident is dropped, and a repeated read refreshes
+that resident's position, so a warm pass over the same conditions keeps its
+entries and a burst of distinct conditions cannot grow the store without bound.
 
 Values are handed back exactly as they were stored.
 """
 
 from __future__ import annotations
 
-import random
-
 
 class Cache:
-    """A small key/value store with bounded resident count."""
+    """A small least-recently-used key/value store with bounded resident count."""
+
+    __slots__ = ("capacity", "_data", "hits", "misses")
 
     def __init__(self, capacity=8):
-        self.capacity = int(capacity)
+        self.capacity = max(0, int(capacity))
         self._data = {}
         self.hits = 0
         self.misses = 0
 
     def get(self, key):
-        if key in self._data:
-            self.hits += 1
-            return self._data[key]
-        self.misses += 1
-        return None
+        try:
+            value = self._data.pop(key)
+        except KeyError:
+            self.misses += 1
+            return None
+        self._data[key] = value  # refresh: most recently used goes last
+        self.hits += 1
+        return value
 
     def put(self, key, value):
-        if key not in self._data and len(self._data) > self.capacity:
-            victims = sorted(self._data, key=repr)
-            self._data.pop(random.choice(victims))
+        if self.capacity <= 0:
+            return  # zero residents: every answer is assembled and dropped
+        if key in self._data:
+            self._data.pop(key)
+        elif len(self._data) >= self.capacity:
+            # oldest resident is the first key.
+            del self._data[next(iter(self._data))]
         self._data[key] = value
 
     def stats(self):
